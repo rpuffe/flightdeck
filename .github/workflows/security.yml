@@ -1,0 +1,82 @@
+# Security checks: leaked secrets, known-vulnerable dependencies, unsafe
+# workflow patterns. Runs on every PR and push to main, and weekly so a CVE
+# published after the last merge still turns this red.
+#
+# Every tool is pinned to an exact digest or commit SHA. Mutable tags are how
+# the March 2026 trivy-action compromise reached people's pipelines.
+#
+# A finding that doesn't apply (say, a Windows-only bug in a Linux app) goes
+# in osv-scanner.toml at the repo root with a reason, not here.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 13 * * 1" # Mondays, 13:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks reads the whole history
+          persist-credentials: false
+
+      - name: Leaked secrets (gitleaks, full git history)
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --redact --no-banner --exit-code 1
+
+      - name: Vulnerable dependencies (osv-scanner, all lockfiles)
+        run: |
+          set +e
+          docker run --rm -v "$PWD:/src" \
+            ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source -r /src
+          code=$?
+          # 128 = no lockfiles found, which is fine for a static site.
+          if [ "$code" -eq 128 ]; then echo "No lockfiles to scan."; exit 0; fi
+          exit "$code"
+
+      - name: Workflow hardening (zizmor, policy in .github/zizmor.yml)
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 \
+            --offline --min-severity medium .
+
+  # Rebuild the image weekly and rescan it, so new CVEs in the base image
+  # (node, python, nginx...) show up even when nobody has opened a PR.
+  # PRs already get an image scan, so this only runs on the schedule.
+  image:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        id: build
+        run: |
+          if [ ! -f Dockerfile ]; then echo "No Dockerfile, skipping."; exit 0; fi
+          docker build --pull -t scan:latest .
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Scan image (Trivy)
+        if: steps.build.outputs.built == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan:latest
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

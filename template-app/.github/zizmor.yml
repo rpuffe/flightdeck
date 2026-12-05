@@ -1,0 +1,9 @@
+# zizmor policy. Our own flightdeck workflows are referenced by release tag
+# on purpose (make upgrade bumps them); everything third-party must be
+# pinned to a commit SHA.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "rpuffe/*": ref-pin
+        "*": hash-pin
