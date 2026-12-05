@@ -26,6 +26,9 @@ on:
 
 jobs:
   build:
+    permissions:
+      id-token: write # OIDC, passed through to the called workflow
+      contents: read
     uses: rpuffe/flightdeck/.github/workflows/build-scan-push.yml@v0.11.0
     with:
       aws-role-arn: ${{ inputs.aws-role-arn }}
@@ -33,6 +36,9 @@ jobs:
 
   deploy:
     needs: build
+    permissions:
+      id-token: write # OIDC, passed through to the called workflow
+      contents: read
     uses: rpuffe/flightdeck/.github/workflows/terraform-plan-apply.yml@v0.11.0
     with:
       image: ${{ needs.build.outputs.image }}

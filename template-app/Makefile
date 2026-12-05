@@ -282,7 +282,7 @@ test:
 #
 # Replaces the platform-owned file set below from the tagged release and
 # never touches app-owned files (app-manifest.yaml, Dockerfile, test.sh,
-# source code). Refuses to run over uncommitted changes under those paths.
+# .github/workflows/security.yml, .github/zizmor.yml, source code). Refuses to run over uncommitted changes under those paths.
 # Never commits — review with git diff/git status and commit yourself.
 
 upgrade:

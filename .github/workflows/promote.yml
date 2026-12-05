@@ -21,7 +21,9 @@ jobs:
     outputs:
       image: ${{ steps.resolve.outputs.image }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Read app name from manifest
         id: manifest
@@ -38,16 +40,16 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ inputs.aws-role-arn }}
           aws-region: ${{ inputs.aws-region }}
 
       - name: Log in to ECR
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
       - name: Install crane
-        uses: imjasonh/setup-crane@v0.4
+        uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
 
       - name: Promote and verify image
         id: resolve
@@ -80,6 +82,9 @@ jobs:
 
   deploy:
     needs: resolve
+    permissions:
+      id-token: write # OIDC, passed through to the called workflow
+      contents: read
     uses: rpuffe/flightdeck/.github/workflows/terraform-plan-apply.yml@v0.11.0
     with:
       image: ${{ needs.resolve.outputs.image }}

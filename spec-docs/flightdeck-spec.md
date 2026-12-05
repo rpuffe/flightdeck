@@ -106,7 +106,9 @@ repo: flightdeck (github.com/rpuffe/flightdeck, public)
 │   ├── Makefile                   # make preflight: CI's gates, locally
 │   ├── docs/                      # task-scoped contract docs, read on demand
 │   ├── Dockerfile                 # placeholder, agent replaces
-│   └── .github/workflows/ci.yml   # thin caller of reusable workflows
+│   ├── .github/workflows/ci.yml   # thin caller of reusable workflows
+│   ├── .github/workflows/security.yml # app-owned: gitleaks, osv-scanner, zizmor, weekly image rescan
+│   └── .github/zizmor.yml         # app-owned: workflow pinning policy for zizmor
 └── Makefile              # bootstrap / deploy / destroy / demo targets
 ```
 
