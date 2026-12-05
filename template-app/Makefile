@@ -281,8 +281,9 @@ test:
 # make upgrade TAG=v0.4.0 — upgrades (or downgrades) to a specific tag
 #
 # Replaces the platform-owned file set below from the tagged release and
-# never touches app-owned files (app-manifest.yaml, Dockerfile, test.sh,
-# .github/workflows/security.yml, .github/zizmor.yml, source code). Refuses to run over uncommitted changes under those paths.
+# never touches app-owned files (APP.md, app-manifest.yaml, Dockerfile, test.sh,
+# .github/workflows/security.yml, .github/zizmor.yml, source code). Refuses
+# to run over uncommitted changes under those paths.
 # Never commits — review with git diff/git status and commit yourself.
 
 upgrade:
