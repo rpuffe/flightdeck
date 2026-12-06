@@ -390,6 +390,10 @@ upgrade:
 	fi; \
 	printf 'tag=%s\ncommit=%s\narchive_sha256=%s\n' "$$tag" "$$commit" "$$archive_sha" > .flightdeck-provenance; \
 	cp -f "$$src/Makefile" Makefile; \
+	if [ ! -f APP.md ] && [ -f "$$src/APP.md" ]; then \
+	  cp "$$src/APP.md" APP.md; \
+	  echo "==> created starter APP.md (app-owned; upgrades never replace it)"; \
+	fi; \
 	echo "==> upgraded: $$prev -> $$tag"; \
 	echo "verified provenance: commit=$$commit archive_sha256=$$archive_sha"; \
 	echo "files replaced: AGENTS.md CLAUDE.md docs app-manifest.schema.json main.tf .github/workflows/ci.yml .flightdeck-version .flightdeck-provenance Makefile"; \
