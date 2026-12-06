@@ -85,7 +85,7 @@ jobs:
     permissions:
       id-token: write # OIDC, passed through to the called workflow
       contents: read
-    uses: rpuffe/flightdeck/.github/workflows/terraform-plan-apply.yml@v0.12.0
+    uses: rpuffe/flightdeck/.github/workflows/terraform-plan-apply.yml@v0.12.1
     with:
       image: ${{ needs.resolve.outputs.image }}
       environment: "prod"
