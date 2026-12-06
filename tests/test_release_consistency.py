@@ -34,7 +34,12 @@ class ReleaseConsistencyTests(unittest.TestCase):
 
     def run_check(self):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--root", str(self.root), "--tag", "v0.11.0"],
+            [
+                sys.executable, str(SCRIPT), "--root", str(self.root),
+                # The repo's own marker is the release under test, so a release
+                # bump never needs a matching edit here.
+                "--tag", (ROOT / "template-app/.flightdeck-version").read_text().strip(),
+            ],
             text=True,
             capture_output=True,
         )

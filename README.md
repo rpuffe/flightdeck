@@ -19,9 +19,8 @@ contract, the platform grew a full pipeline — pull requests run credential-fre
 checks, pushes to `main` deploy a dev environment, version tags promote the
 exact same image to prod — plus optional per-app S3 storage and a one-command
 lifecycle for both the platform and app repos (`make new-app`, `make upgrade`).
-Latest tagged release: **v0.11.0**. `main` contains the next unreleased
-hardening release; app repos remain on their pinned tag until that release is
-cut and deliberately adopted.
+Latest tagged release: **v0.12.0**. App repos stay on their pinned tag until
+their owner deliberately adopts a newer one with `make upgrade`.
 
 Maintainers use the [release procedure](spec-docs/releasing.md) to update and
 verify every coupled reference from one authoritative inventory.
@@ -210,10 +209,11 @@ hardening.
   account-wide sweep, so it can't reach a pre-existing resource even by
   accident.
 
-### Adopting the next hardening release
+### Migrating an app to per-app deploy identity
 
-The IAM and ECR split on `main` are intentionally unreleased. When the next
-platform tag is cut, migrate one registered app at a time:
+The IAM and ECR split shipped in v0.5.1, and every registered app already uses
+it. These steps remain for migrating an app still on the shared legacy role,
+one app at a time:
 
 1. Apply bootstrap to create the per-app deploy roles, permissions boundaries,
    managed storage policies, and dev ECR repositories. This also removes the
