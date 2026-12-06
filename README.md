@@ -19,7 +19,7 @@ contract, the platform grew a full pipeline — pull requests run credential-fre
 checks, pushes to `main` deploy a dev environment, version tags promote the
 exact same image to prod — plus optional per-app S3 storage and a one-command
 lifecycle for both the platform and app repos (`make new-app`, `make upgrade`).
-Latest tagged release: **v0.12.0**. App repos stay on their pinned tag until
+Latest tagged release: **v0.12.1**. App repos stay on their pinned tag until
 their owner deliberately adopts a newer one with `make upgrade`.
 
 Maintainers use the [release procedure](spec-docs/releasing.md) to update and

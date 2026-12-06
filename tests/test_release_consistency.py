@@ -153,6 +153,7 @@ class UpgradeProvenanceTests(unittest.TestCase):
             if name != missing:
                 (archive_root / name).write_text(f"release {name}\n")
         (archive_root / "docs/pipeline.md").write_text("release docs\n")
+        (archive_root / "APP.md").write_text("release APP.md starter\n")
         if missing != ".github/workflows/ci.yml":
             (archive_root / ".github/workflows/ci.yml").write_text("name: ci\n")
         if marker is not None:
@@ -238,6 +239,29 @@ class UpgradeProvenanceTests(unittest.TestCase):
             curl_args = (tmp / "curl.log").read_text()
             self.assertIn("/archive/0123456789abcdef0123456789abcdef01234567.tar.gz", curl_args)
             self.assertNotIn("/archive/refs/tags/", curl_args)
+
+    def test_upgrade_seeds_missing_app_notes_and_never_overwrites_them(self):
+        # CLAUDE.md imports @APP.md, so an app without one needs the starter,
+        # but APP.md is app-owned: an existing one must survive untouched.
+        for existing in (None, "my app notes\n"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                app = tmp / "app"
+                app.mkdir()
+                shutil.copy2(ROOT / "template-app/Makefile", app / "Makefile")
+                if existing is not None:
+                    (app / "APP.md").write_text(existing)
+                archive = self._archive(tmp)
+                result = subprocess.run(
+                    ["make", "upgrade", "TAG=v0.6.0", "REPO_URL=https://example.test/flightdeck"],
+                    cwd=app,
+                    env=self._fake_tools(tmp, archive),
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                expected = existing if existing is not None else "release APP.md starter\n"
+                self.assertEqual((app / "APP.md").read_text(), expected)
 
     def test_legacy_downgrade_without_marker_records_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -281,8 +281,9 @@ test:
 # make upgrade TAG=v0.4.0 — upgrades (or downgrades) to a specific tag
 #
 # Replaces the platform-owned file set below from the tagged release and
-# never touches app-owned files (app-manifest.yaml, Dockerfile, test.sh,
-# .github/workflows/security.yml, .github/zizmor.yml, source code). Refuses to run over uncommitted changes under those paths.
+# never touches app-owned files (APP.md, app-manifest.yaml, Dockerfile, test.sh,
+# .github/workflows/security.yml, .github/zizmor.yml, source code). Refuses
+# to run over uncommitted changes under those paths.
 # Never commits — review with git diff/git status and commit yourself.
 
 upgrade:
@@ -389,6 +390,10 @@ upgrade:
 	fi; \
 	printf 'tag=%s\ncommit=%s\narchive_sha256=%s\n' "$$tag" "$$commit" "$$archive_sha" > .flightdeck-provenance; \
 	cp -f "$$src/Makefile" Makefile; \
+	if [ ! -f APP.md ] && [ -f "$$src/APP.md" ]; then \
+	  cp "$$src/APP.md" APP.md; \
+	  echo "==> created starter APP.md (app-owned; upgrades never replace it)"; \
+	fi; \
 	echo "==> upgraded: $$prev -> $$tag"; \
 	echo "verified provenance: commit=$$commit archive_sha256=$$archive_sha"; \
 	echo "files replaced: AGENTS.md CLAUDE.md docs app-manifest.schema.json main.tf .github/workflows/ci.yml .flightdeck-version .flightdeck-provenance Makefile"; \

@@ -12,6 +12,13 @@ platform boilerplate; editing either takes the app off the platform.
 
 **`make upgrade` refreshes every platform-owned file to the latest platform
 release** (see `docs/pipeline.md`); never hand-edit platform files.
+Platform-owned: `AGENTS.md`, `CLAUDE.md`, `docs/` (deleted and replaced
+wholesale), `app-manifest.schema.json`, `main.tf`, `Makefile`, the CI
+workflow. Never put app files under `docs/`.
+
+**App-specific notes go in `APP.md`** — this app's commands, gotchas, and
+decisions. It is app-owned, so upgrades never touch it. Read it before
+working here; when you learn a lasting fact about this app, add it there.
 
 **The manifest is `app-manifest.yaml`**, validated against
 `app-manifest.schema.json` — let `make preflight` catch field-level mistakes.
