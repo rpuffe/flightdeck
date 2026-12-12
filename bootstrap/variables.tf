@@ -36,7 +36,7 @@ variable "github_owner_id" {
 variable "apps" {
   description = "THE app registry: adding a name here creates per-app IAM and dev/prod ECR resources when bootstrap is re-applied. Everything else is app-repo-side."
   type        = list(string)
-  default     = ["golf", "studio", "partyquest", "range-rat", "lookers"]
+  default     = ["golf", "studio", "partyquest", "range-rat", "lookers", "grocery"]
 }
 
 variable "idle_sleep_minutes" {
@@ -78,6 +78,7 @@ variable "github_repository_ids" {
     partyquest = "1466208737"
     range-rat  = "1469622850"
     lookers    = "1489390119"
+    grocery    = "1494048851"
   }
 
   validation {
