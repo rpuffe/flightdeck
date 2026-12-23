@@ -32,7 +32,6 @@ RELEASE_REFERENCES = (
     ReleaseReference("template Terraform module", "template-app/main.tf", r"(fargate-service\?ref=)(%s)" % TAG_PATTERN),
     ReleaseReference("template release marker", "template-app/.flightdeck-version", r"()^(%s)$" % TAG_PATTERN),
     ReleaseReference("README current release", "README.md", r"(Latest tagged release: \*\*)(%s)(\*\*)" % TAG_PATTERN),
-    ReleaseReference("handoff current release", "spec-docs/HANDOFF.md", r"(platform tag )(%s)(\))" % TAG_PATTERN),
 )
 
 

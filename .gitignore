@@ -2,6 +2,9 @@
 CLAUDE.local.md
 .claude/settings.local.json
 
+# Private working notes, kept locally
+spec-docs/HANDOFF.md
+
 # Terraform
 .terraform/
 .terraform.lock.hcl
