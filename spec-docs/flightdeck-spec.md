@@ -487,9 +487,10 @@ at the scaler, and ALB never health-checks a target group no rule names.
   page that reloads until the app answers. Any other request gets a plain
   503 and starts nothing. The HTTP path stays start-only.
 - Opt-in through var.auto_wake_services (default []). No other service's rule
-  is ever written. IAM cannot name one app's rule from bootstrap, so the
-  ModifyRule grant covers the shared listener's rules and
-  checks/scaler_model.py (opt-in-only) holds the narrower line.
+  is ever written. A rule's ARN doesn't name its app, so the module tags each
+  rule with its service (v0.13.0) and the ModifyRule grant requires a listed
+  service's tag; checks/scaler_model.py (opt-in-only) holds the same line in
+  the code. A service must be deployed on v0.13.0 before it is listed.
 - `make start` leaves the waking page up until the first request after the app
   is healthy. Routing sooner would show visitors ALB's bare 503.
 - A deploy re-applies the module's own rule, which is also the awake state.

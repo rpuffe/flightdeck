@@ -70,7 +70,7 @@ variable "morning_warmup_services" {
 }
 
 variable "auto_wake_services" {
-  description = "ECS service names whose own address wakes them: while such a service sleeps, its listener rule sends visitors to the scaler's waking page, which opens the app once it is healthy. Service names, not app names (<name> or <name>-dev). Every service not listed keeps its listener rule untouched and returns ALB's 503 while asleep. Default [] (off for the whole fleet). Before removing a service from the list, run `make start` and open it once, or redeploy it, so its rule is back on the app."
+  description = "ECS service names whose own address wakes them: while such a service sleeps, its listener rule sends visitors to the scaler's waking page, which opens the app once it is healthy. Service names, not app names (<name> or <name>-dev). Deploy the service on v0.13.0 or later first: the scaler may only change rules that release tags. Every service not listed keeps its listener rule untouched and returns ALB's 503 while asleep. Default [] (off for the whole fleet). Before removing a service from the list, run `make start` and open it once, or redeploy it, so its rule is back on the app."
   type        = list(string)
   default     = []
 

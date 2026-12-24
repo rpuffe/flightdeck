@@ -104,3 +104,17 @@ run "on_demand_capacity_provider_is_selectable" {
     error_message = "capacity_provider = FARGATE must reach the service."
   }
 }
+
+# bootstrap/scaler.tf grants ModifyRule by this tag.
+run "listener_rule_names_its_service" {
+  command = plan
+
+  variables {
+    environment = "dev"
+  }
+
+  assert {
+    condition     = aws_lb_listener_rule.app.tags["flightdeck-service"] == "demo-dev"
+    error_message = "the listener rule must carry its service name, or the scaler can't wake the app."
+  }
+}

@@ -3,6 +3,7 @@ alert_email = "you@example.com"
 
 # Services that wake when someone opens their own address (service names, so
 # <name> or <name>-dev). Leave unset and a sleeping app returns a 503 there.
+# Deploy each one on v0.13.0 or later before listing it.
 #
 # auto_wake_services = ["myapp-dev"]
 

@@ -67,16 +67,22 @@ data "aws_iam_policy_document" "scaler_permissions" {
     resources = ["*"]
   }
 
-  # Only when some service opted in to auto-wake. A rule's ARN carries no
-  # service name and app stacks create their own rules, so this listener is
-  # the narrowest resource bootstrap can name; the function itself writes only
-  # the rules of var.auto_wake_services (checks/scaler_model.py, opt-in-only).
+  # Only when some service opted in to auto-wake, and only those services'
+  # rules. A rule's ARN carries no service name, so the condition reads the tag
+  # modules/fargate-service puts on it (since v0.13.0). The function also
+  # limits itself to var.auto_wake_services (checks/scaler_model.py, opt-in-only).
   dynamic "statement" {
     for_each = length(var.auto_wake_services) > 0 ? [1] : []
     content {
       sid       = "AutoWakeRuleWrite"
       actions   = ["elasticloadbalancing:ModifyRule"]
       resources = ["${replace(aws_lb_listener.https.arn, ":listener/", ":listener-rule/")}/*"]
+
+      condition {
+        test     = "StringEquals"
+        variable = "aws:ResourceTag/flightdeck-service"
+        values   = var.auto_wake_services
+      }
     }
   }
 
