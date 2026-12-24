@@ -150,6 +150,88 @@ class ScalerTests(unittest.TestCase):
         other_event = {"headers": {"Host": "demo.fd.example.com"}}
         self.assertEqual(404, scaler._handle_alb_event(other_event)["statusCode"])
 
+    def _visit(self, info, health, **event):
+        """One ALB request to the own host of an opted-in app named demo."""
+        rule = {
+            "RuleArn": "rule/demo",
+            "Conditions": [{"Field": "host-header", "HostHeaderConfig": {"Values": ["demo.fd.example.com"]}}],
+            "Actions": [
+                {
+                    "Type": "forward",
+                    "ForwardConfig": {
+                        "TargetGroups": [
+                            {"TargetGroupArn": "tg/scaler", "Weight": 1},
+                            {"TargetGroupArn": "tg/demo", "Weight": 0},
+                        ]
+                    },
+                }
+            ],
+        }
+        scaler.elbv2.get_paginator.return_value = FakePaginator([{"Rules": [rule]}])
+        scaler.elbv2.describe_target_groups.return_value = {"TargetGroups": [{"TargetGroupArn": "tg/demo"}]}
+        scaler.elbv2.describe_target_health.return_value = {
+            "TargetHealthDescriptions": [{"TargetHealth": {"State": state}} for state in health]
+        }
+        with (
+            patch.object(scaler, "AUTO_WAKE_SERVICES", frozenset({"demo"})),
+            patch.object(scaler, "SCALER_TG_ARN", "tg/scaler"),
+            patch.object(scaler, "_list_cluster_services", return_value={"demo": info}),
+        ):
+            return scaler.lambda_handler(
+                {
+                    "requestContext": {"elb": {}},
+                    "httpMethod": "GET",
+                    "headers": {"host": "demo.fd.example.com", "accept": "text/html,*/*"},
+                    **event,
+                },
+                None,
+            )
+
+    def test_page_visit_starts_a_sleeping_app_and_reloads_the_same_address(self):
+        response = self._visit({"desired": 0, "running": 0}, [])
+
+        scaler.ecs.update_service.assert_called_once_with(cluster="flightdeck", service="demo", desiredCount=1)
+        scaler.elbv2.modify_rule.assert_not_called()
+        self.assertEqual(503, response["statusCode"])
+        # No URL: naming one would drop the visitor's #fragment. A bare meta
+        # refresh never reloads an address that has one, so script comes first.
+        self.assertIn("location.reload()", response["body"])
+        self.assertRegex(response["body"], r'<noscript><meta http-equiv="refresh" content="\d+">')
+
+    def test_non_page_requests_get_a_plain_503_and_start_nothing(self):
+        for event in (
+            {"headers": {"host": "demo.fd.example.com", "accept": "*/*"}},
+            {"headers": {"host": "demo.fd.example.com"}},
+            {"httpMethod": "POST"},
+            {"httpMethod": "HEAD"},
+        ):
+            with self.subTest(event=event):
+                response = self._visit({"desired": 0, "running": 0}, [], **event)
+                self.assertEqual(503, response["statusCode"])
+                self.assertNotIn("refresh", response["body"])
+        scaler.ecs.update_service.assert_not_called()
+
+    def test_any_request_routes_a_healthy_app_back(self):
+        for accept in ("text/html", "*/*"):
+            with self.subTest(accept=accept):
+                scaler.elbv2.modify_rule.reset_mock()
+                response = self._visit(
+                    {"desired": 1, "running": 1},
+                    ["draining", "healthy"],
+                    headers={"host": "demo.fd.example.com", "accept": accept},
+                )
+                self.assertEqual(503, response["statusCode"])
+                scaler.elbv2.modify_rule.assert_called_once_with(
+                    RuleArn="rule/demo", Actions=[{"Type": "forward", "TargetGroupArn": "tg/demo"}]
+                )
+
+    def test_page_keeps_reloading_when_aws_calls_fail(self):
+        scaler.ecs.update_service.side_effect = RuntimeError("throttled")
+        response = self._visit({"desired": 0, "running": 0}, [])
+
+        self.assertEqual(503, response["statusCode"])
+        self.assertIn('http-equiv="refresh"', response["body"])
+
     def test_sleep_idle_stops_only_the_truly_idle_service(self):
         now = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
         dims = {

@@ -33,7 +33,8 @@ accepted risks, and controls a business production environment would still
 need.
 
 (Live apps are on demand: a sleeping service is woken from
-[wake.fd.robertpuffe.com](https://wake.fd.robertpuffe.com/) in about a
+[wake.fd.robertpuffe.com](https://wake.fd.robertpuffe.com/), or by opening
+its own address if it is opted in to auto-wake, in about a
 minute and scales itself back to zero after 30 idle minutes, see Cost below.
 `hello`, the Stage 1 worked example, stays destroyed on purpose: it's the
 teardown proof, see Cost below.)
@@ -306,8 +307,9 @@ Idle, with nothing actively deployed beyond the shared platform pieces:
   run on Fargate Spot by default (v0.10.0), about 70% less. Each environment
   is its own task, so an app running both dev and prod pays twice.
   Apps are on demand by default: a sleeping service is woken from the
-  status page at `wake.<zone>` (healthy in about a minute) and is put back
-  to sleep by the scaler after 30 minutes without requests
+  status page at `wake.<zone>` (healthy in about a minute), or by a visit to its
+  own address if it is listed in `auto_wake_services`, and is put back to
+  sleep by the scaler after 30 minutes without requests
   (`idle_sleep_minutes`), with a nightly stop-all as the backstop.
   `make stop SVC=<name>` / `make start SVC=<name>` scale one service to 0/1;
   `make stop-all` / `make start-all` do the same across the whole cluster.

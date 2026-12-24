@@ -69,6 +69,25 @@ variable "morning_warmup_services" {
   }
 }
 
+variable "auto_wake_services" {
+  description = "ECS service names whose own address wakes them: while such a service sleeps, its listener rule sends visitors to the scaler's waking page, which opens the app once it is healthy. Service names, not app names (<name> or <name>-dev). Every service not listed keeps its listener rule untouched and returns ALB's 503 while asleep. Default [] (off for the whole fleet). Before removing a service from the list, run `make start` and open it once, or redeploy it, so its rule is back on the app."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = length(distinct(var.auto_wake_services)) == length(var.auto_wake_services)
+    error_message = "auto_wake_services entries must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for service in var.auto_wake_services :
+      contains(var.apps, service) || contains([for app in var.apps : "${app}-dev"], service)
+    ])
+    error_message = "Every auto_wake_services entry must be a registered app (var.apps) or its -dev service."
+  }
+}
+
 variable "github_repository_ids" {
   description = "Immutable GitHub database IDs keyed by registered app name; required before bootstrap can create that app's deploy role"
   type        = map(string)

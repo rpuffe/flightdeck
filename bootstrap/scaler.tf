@@ -67,6 +67,29 @@ data "aws_iam_policy_document" "scaler_permissions" {
     resources = ["*"]
   }
 
+  # Only when some service opted in to auto-wake. A rule's ARN carries no
+  # service name and app stacks create their own rules, so this listener is
+  # the narrowest resource bootstrap can name; the function itself writes only
+  # the rules of var.auto_wake_services (checks/scaler_model.py, opt-in-only).
+  dynamic "statement" {
+    for_each = length(var.auto_wake_services) > 0 ? [1] : []
+    content {
+      sid       = "AutoWakeRuleWrite"
+      actions   = ["elasticloadbalancing:ModifyRule"]
+      resources = ["${replace(aws_lb_listener.https.arn, ":listener/", ":listener-rule/")}/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.auto_wake_services) > 0 ? [1] : []
+    content {
+      sid     = "AutoWakeRuleRead"
+      actions = ["elasticloadbalancing:DescribeRules"]
+      # Does not support resource-level permissions.
+      resources = ["*"]
+    }
+  }
+
   statement {
     sid = "OwnLogGroup"
     actions = [
@@ -120,6 +143,9 @@ resource "aws_lambda_function" "scaler" {
       CLUSTER            = aws_ecs_cluster.this.name
       APP_DOMAIN         = local.child_zone_name
       IDLE_SLEEP_MINUTES = tostring(var.idle_sleep_minutes)
+      AUTO_WAKE_SERVICES = join(",", var.auto_wake_services)
+      LISTENER_ARN       = aws_lb_listener.https.arn
+      SCALER_TG_ARN      = aws_lb_target_group.scaler.arn
     }
   }
 
