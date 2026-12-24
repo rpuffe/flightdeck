@@ -152,8 +152,9 @@ fail the named property:
   start; ECS stopped the task 18 s after desiredCount=0 and deregistered its
   target 9 s later.
 - Not modelled: a rule change takes 6-13 s to reach every ALB node. The page
-  just reloads once or twice more. A failed ModifyRule: the next request, or
-  the nightly stop-all, retries it. The stopping window of a service that is
+  just reloads once or twice more. A failed ModifyRule: after a start, the next
+  request retries it; after a stop, the next sleep-idle or stop-all does
+  (a unit test covers sleep-idle). The stopping window of a service that is
   not opted in, whose wake page trusts target health alone.
 - Bounds: 2 services, at most one task each, one visitor, desiredCount 0 or 1.
 

@@ -277,6 +277,16 @@ def _handle_sleep_idle(now=None):
             print(json.dumps({"error": "sleep-idle check failed", "service": name, "message": str(e)}))
             results[name] = f"error: {e}"
 
+    # A stop sets the count and the rule in two calls. If the second one failed,
+    # or the app slept before it opted in, its address still shows a bare 503.
+    for name in sorted(AUTO_WAKE_SERVICES):
+        if services.get(name, {}).get("desired") == 0:
+            try:
+                _route_app_host(name, asleep=True)
+            except Exception as e:  # noqa: BLE001 -- the next sweep retries
+                print(json.dumps({"error": "sleep-idle routing failed", "service": name, "message": str(e)}))
+                results[name] = f"error: {e}"
+
     status = "ok" if not any(r.startswith("error") for r in results.values()) else "error"
     response = {
         "status": status,

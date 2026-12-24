@@ -287,6 +287,41 @@ class ScalerTests(unittest.TestCase):
         self.assertEqual("action_result", result_log["event_type"])
         self.assertEqual("sleep-idle", result_log["action"])
 
+    def test_sleep_idle_repairs_the_rule_of_a_sleeping_app_a_stop_left_behind(self):
+        def rule(svc):
+            return {
+                "RuleArn": f"rule/{svc}",
+                "Conditions": [
+                    {"Field": "host-header", "HostHeaderConfig": {"Values": [f"{svc}.fd.example.com"]}}
+                ],
+                "Actions": [
+                    {
+                        "Type": "forward",
+                        "ForwardConfig": {"TargetGroups": [{"TargetGroupArn": f"tg/{svc}", "Weight": 1}]},
+                    }
+                ],
+            }
+
+        scaler.elbv2.get_paginator.return_value = FakePaginator([{"Rules": [rule("demo"), rule("other")]}])
+        scaler.elbv2.describe_target_groups.return_value = {"TargetGroups": [{"TargetGroupArn": "tg/demo"}]}
+        asleep = {"desired": 0, "running": 0}
+        with (
+            patch.object(scaler, "AUTO_WAKE_SERVICES", frozenset({"demo"})),
+            patch.object(scaler, "SCALER_TG_ARN", "tg/scaler"),
+            patch.object(scaler, "_list_cluster_services", return_value={"demo": asleep, "other": asleep}),
+            patch.object(scaler, "_request_counts", return_value={}),
+        ):
+            response = scaler._handle_sleep_idle()
+
+        self.assertEqual("ok", response["status"])
+        scaler.elbv2.modify_rule.assert_called_once()
+        call = scaler.elbv2.modify_rule.call_args.kwargs
+        self.assertEqual("rule/demo", call["RuleArn"])
+        self.assertEqual(
+            [{"TargetGroupArn": "tg/scaler", "Weight": 1}, {"TargetGroupArn": "tg/demo", "Weight": 0}],
+            call["Actions"][0]["ForwardConfig"]["TargetGroups"],
+        )
+
     def test_sleep_idle_is_ignored_when_disabled(self):
         with (
             patch.object(scaler, "IDLE_SLEEP_MINUTES", 0),
