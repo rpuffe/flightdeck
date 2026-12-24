@@ -8,11 +8,18 @@ Two entrypoints share this one function:
    EventBridge Scheduler rules (action=sleep-idle every few minutes, nightly
    action=stop-all, optional morning action=start over a scoped service
    list), `make stop`/`make start`/`make stop-all`/`make start-all`, and any
-   other direct invoke. Stop actions only set desired_count to 0.
+   other direct invoke. Stop actions set desired_count to 0 and, for a
+   service in AUTO_WAKE_SERVICES, route its host to this function.
 2. ALB target events (identified structurally by requestContext.elb):
-   serve only wake.<child_zone>. The public endpoint lists fleet state and
-   starts a selected service. It is start-only by construction; stopping is
-   available only through the schedules or authenticated direct invocation.
+   - wake.<child_zone> lists fleet state and starts a selected service.
+   - the own host of a sleeping AUTO_WAKE_SERVICES app: a page visit starts
+     it and gets a page that reloads until the app answers.
+   Both are start-only by construction; stopping is available only through
+   the schedules or authenticated direct invocation.
+
+A sleeping auto-wake app's listener rule is a weighted forward: this function
+at weight 1, the app's own target group at weight 0. The app's group must stay
+in the rule, because ALB health-checks a group only while a rule names it.
 
 boto3 comes from the Lambda Python 3.13 runtime; zero pip dependencies.
 """
@@ -27,6 +34,9 @@ import boto3
 CLUSTER = os.environ["CLUSTER"]
 APP_DOMAIN = os.environ["APP_DOMAIN"]
 IDLE_SLEEP_MINUTES = int(os.environ.get("IDLE_SLEEP_MINUTES", "0"))
+AUTO_WAKE_SERVICES = frozenset(filter(None, os.environ.get("AUTO_WAKE_SERVICES", "").split(",")))
+LISTENER_ARN = os.environ.get("LISTENER_ARN", "")
+SCALER_TG_ARN = os.environ.get("SCALER_TG_ARN", "")
 
 WAKE_HOST = f"wake.{APP_DOMAIN}"
 
@@ -75,9 +85,65 @@ def _target_group_healthy(tg_arn):
     )
 
 
+def _app_rule(svc):
+    host = f"{svc}.{APP_DOMAIN}"
+    for page in elbv2.get_paginator("describe_rules").paginate(ListenerArn=LISTENER_ARN):
+        for rule in page["Rules"]:
+            hosts = [
+                value
+                for condition in rule["Conditions"]
+                if condition["Field"] == "host-header"
+                for value in condition["HostHeaderConfig"]["Values"]
+            ]
+            if hosts == [host]:
+                return rule
+    raise LookupError(f"no listener rule for {host}")
+
+
+def _route_app_host(svc, asleep):
+    """The only writer of listener rules, and only for opted-in services."""
+    if svc not in AUTO_WAKE_SERVICES:
+        return
+    app_tg_arn = _target_group_arn_by_name(f"flightdeck-{svc}")
+    weights = {SCALER_TG_ARN: 1, app_tg_arn: 0} if asleep else {app_tg_arn: 1}
+    rule = _app_rule(svc)
+    current = {
+        group["TargetGroupArn"]: group["Weight"]
+        for action in rule["Actions"]
+        for group in action.get("ForwardConfig", {}).get("TargetGroups", [])
+    }
+    if current == weights:
+        return
+    print(json.dumps({"action": "modify_rule", "service": svc, "asleep": asleep}))
+    if asleep:
+        groups = [{"TargetGroupArn": arn, "Weight": weight} for arn, weight in weights.items()]
+        action = {"Type": "forward", "ForwardConfig": {"TargetGroups": groups}}
+    else:  # the shape modules/fargate-service declares, so a deploy sees no drift
+        action = {"Type": "forward", "TargetGroupArn": app_tg_arn}
+    elbv2.modify_rule(RuleArn=rule["RuleArn"], Actions=[action])
+
+
+def _open_if_ready(svc, info):
+    """Route an auto-wake app's host back to the app if it can answer.
+
+    Target health alone is not enough: a target stays "healthy" for several
+    seconds after ECS stops its task, so a visit right after a stop would be
+    sent to an app that is about to disappear.
+    """
+    if info["desired"] == 0 or info["running"] == 0:
+        return False
+    resp = elbv2.describe_target_health(TargetGroupArn=_target_group_arn_by_name(f"flightdeck-{svc}"))
+    states = {t["TargetHealth"]["State"] for t in resp["TargetHealthDescriptions"]}
+    if states - {"draining"} != {"healthy"}:
+        return False
+    _route_app_host(svc, asleep=False)
+    return True
+
+
 def _stop_service(name):
     try:
         _set_desired_count(name, 0)
+        _route_app_host(name, asleep=True)
         return "ok"
     except Exception as e:  # noqa: BLE001 -- must not abort the batch
         print(json.dumps({"error": "update_service failed", "service": name, "message": str(e)}))
@@ -87,6 +153,10 @@ def _stop_service(name):
 def _start_service(name):
     try:
         _set_desired_count(name, 1)
+        # A cold app keeps its waking page; the first request after it turns
+        # healthy routes the host back. Routing now would show ALB's bare 503.
+        if name in AUTO_WAKE_SERVICES:
+            _open_if_ready(name, _list_cluster_services()[name])
         return "ok"
     except Exception as e:  # noqa: BLE001 -- must not abort the batch
         print(json.dumps({"error": "update_service failed", "service": name, "message": str(e)}))
@@ -206,6 +276,16 @@ def _handle_sleep_idle(now=None):
         except Exception as e:  # noqa: BLE001 -- one service must not abort the sweep
             print(json.dumps({"error": "sleep-idle check failed", "service": name, "message": str(e)}))
             results[name] = f"error: {e}"
+
+    # A stop sets the count and the rule in two calls. If the second one failed,
+    # or the app slept before it opted in, its address still shows a bare 503.
+    for name in sorted(AUTO_WAKE_SERVICES):
+        if services.get(name, {}).get("desired") == 0:
+            try:
+                _route_app_host(name, asleep=True)
+            except Exception as e:  # noqa: BLE001 -- the next sweep retries
+                print(json.dumps({"error": "sleep-idle routing failed", "service": name, "message": str(e)}))
+                results[name] = f"error: {e}"
 
     status = "ok" if not any(r.startswith("error") for r in results.values()) else "error"
     response = {
@@ -379,12 +459,18 @@ def _index_response():
         else ""
     )
 
+    auto_wake = ", ".join(html.escape(name) for name in sorted(AUTO_WAKE_SERVICES))
+    direct_note = (
+        f"These also wake when you open their own address: {auto_wake}. Any other stopped app"
+        if auto_wake
+        else "A stopped app"
+    )
+
     body = f"""
 <h1>flightdeck services</h1>
 <p>This page shows the fleet. A stopped app's row has a "wake" link that
-starts it and waits until it's ready. Visiting a stopped app directly at
-its own <code>&lt;svc&gt;.{esc_domain}</code> URL currently returns a 503 --
-auto-wake on direct visit is temporarily disabled.</p>
+starts it and waits until it's ready. {direct_note} returns a 503 at its own
+<code>&lt;svc&gt;.{esc_domain}</code> URL until it is woken here.</p>
 {idle_note}
 <p class="summary">{summary}</p>
 <table>
@@ -425,8 +511,10 @@ def _wake_response(svc):
         _set_desired_count(svc, 1)
 
     try:
-        tg_arn = _target_group_arn_by_name(f"flightdeck-{svc}")
-        healthy = _target_group_healthy(tg_arn)
+        if svc in AUTO_WAKE_SERVICES:
+            healthy = _open_if_ready(svc, info)
+        else:
+            healthy = _target_group_healthy(_target_group_arn_by_name(f"flightdeck-{svc}"))
     except Exception as e:  # noqa: BLE001 -- degrade to warming/poll, never 500 the page
         print(json.dumps({"warning": "wake target-health check failed", "service": svc, "error": str(e)}))
         healthy = False
@@ -458,6 +546,57 @@ def _handle_wake_host(event):
     return _wake_response(svc)
 
 
+def _is_page_visit(event):
+    return event.get("httpMethod") == "GET" and "text/html" in _header(event, "accept").lower()
+
+
+def _handle_app_host(svc, event):
+    """A request to the own host of an app whose rule points here.
+
+    Always 503, as ALB answers for a sleeping app, so service workers and
+    monitors see the app as down until the app itself answers.
+    """
+    page_visit = _is_page_visit(event)
+    print(json.dumps({"event_type": "alb_app_host", "service": svc, "page_visit": page_visit}))
+
+    ready = False
+    try:
+        info = _list_cluster_services()[svc]
+        if info["desired"] == 0 and page_visit:
+            _set_desired_count(svc, 1)
+        ready = _open_if_ready(svc, info)
+    except Exception as e:  # noqa: BLE001 -- the page keeps reloading, so the next load retries
+        print(json.dumps({"error": "auto-wake failed", "service": svc, "message": str(e)}))
+
+    if not page_visit:
+        return {
+            "statusCode": 503,
+            "headers": {"Content-Type": "text/plain; charset=utf-8"},
+            "body": "503 Service Unavailable: this app is asleep or starting",
+            "isBase64Encoded": False,
+        }
+    return _app_host_page(svc, ready)
+
+
+def _app_host_page(svc, ready):
+    # location.reload() keeps the visitor's #fragment, which never reaches this
+    # function. A meta refresh alone would not do: at an address with a
+    # #fragment, Chrome treats it as a jump within the page and never reloads.
+    esc_svc = html.escape(svc)
+    seconds = 2 if ready else 5
+    status_line = "is up. Opening it now." if ready else "is waking up. This usually takes about a minute."
+    body = f"""
+<h1>{esc_svc}</h1>
+<p>{esc_svc} {status_line}</p>
+<p>This page opens the app by itself.</p>
+"""
+    extra_head = (
+        f"<script>setTimeout(() => location.reload(), {seconds * 1000})</script>\n"
+        f'<noscript><meta http-equiv="refresh" content="{seconds}"></noscript>'
+    )
+    return _html_response(_page(f"Waking {esc_svc}", body, extra_head), status=503)
+
+
 def _warming_page(svc, url, refresh_seconds, healthy=False):
     esc_svc = html.escape(svc)
     esc_url = html.escape(url)
@@ -475,14 +614,16 @@ def _warming_page(svc, url, refresh_seconds, healthy=False):
     return _html_response(_page(f"flightdeck: waking {esc_svc}", body, extra_head))
 
 
+def _header(event, name):
+    single = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    if name in single:
+        return single[name]
+    multi = {k.lower(): v for k, v in (event.get("multiValueHeaders") or {}).items()}
+    return (multi.get(name) or [""])[0]
+
+
 def _get_host(event):
-    headers = event.get("headers") or {}
-    host = headers.get("host") or headers.get("Host")
-    if not host:
-        mv_headers = event.get("multiValueHeaders") or {}
-        values = mv_headers.get("host") or mv_headers.get("Host") or []
-        host = values[0] if values else ""
-    return host.split(":", 1)[0].lower()
+    return _header(event, "host").split(":", 1)[0].lower()
 
 
 def _handle_alb_event(event):
@@ -490,6 +631,10 @@ def _handle_alb_event(event):
 
     if host == WAKE_HOST:
         return _handle_wake_host(event)
+
+    svc = host.removesuffix(f".{APP_DOMAIN}")
+    if svc in AUTO_WAKE_SERVICES:
+        return _handle_app_host(svc, event)
 
     print(json.dumps({"warning": "unrecognized host reached the scaler Lambda", "host": host}))
     return _html_response("404 Not Found", status=404)

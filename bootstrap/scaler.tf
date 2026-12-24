@@ -67,6 +67,35 @@ data "aws_iam_policy_document" "scaler_permissions" {
     resources = ["*"]
   }
 
+  # Only when some service opted in to auto-wake, and only those services'
+  # rules. A rule's ARN carries no service name, so the condition reads the tag
+  # modules/fargate-service puts on it (since v0.13.0). The function also
+  # limits itself to var.auto_wake_services (checks/scaler_model.py, opt-in-only).
+  dynamic "statement" {
+    for_each = length(var.auto_wake_services) > 0 ? [1] : []
+    content {
+      sid       = "AutoWakeRuleWrite"
+      actions   = ["elasticloadbalancing:ModifyRule"]
+      resources = ["${replace(aws_lb_listener.https.arn, ":listener/", ":listener-rule/")}/*"]
+
+      condition {
+        test     = "StringEquals"
+        variable = "aws:ResourceTag/flightdeck-service"
+        values   = var.auto_wake_services
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.auto_wake_services) > 0 ? [1] : []
+    content {
+      sid     = "AutoWakeRuleRead"
+      actions = ["elasticloadbalancing:DescribeRules"]
+      # Does not support resource-level permissions.
+      resources = ["*"]
+    }
+  }
+
   statement {
     sid = "OwnLogGroup"
     actions = [
@@ -120,6 +149,9 @@ resource "aws_lambda_function" "scaler" {
       CLUSTER            = aws_ecs_cluster.this.name
       APP_DOMAIN         = local.child_zone_name
       IDLE_SLEEP_MINUTES = tostring(var.idle_sleep_minutes)
+      AUTO_WAKE_SERVICES = join(",", var.auto_wake_services)
+      LISTENER_ARN       = aws_lb_listener.https.arn
+      SCALER_TG_ARN      = aws_lb_target_group.scaler.arn
     }
   }
 

@@ -1,6 +1,12 @@
 # Copy to bootstrap.auto.tfvars (gitignored) and fill in.
 alert_email = "you@example.com"
 
+# Services that wake when someone opens their own address (service names, so
+# <name> or <name>-dev). Leave unset and a sleeping app returns a 503 there.
+# Deploy each one on v0.13.0 or later before listing it.
+#
+# auto_wake_services = ["myapp-dev"]
+
 # Apps allowed to send mail through SES, and the exact prod From addresses
 # each may use. Leave unset (the default) and no app can send: no SES
 # resources, no DNS records, and no ses:* in any app's permissions boundary.

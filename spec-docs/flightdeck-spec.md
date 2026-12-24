@@ -476,6 +476,24 @@ above the §9 idle target, which predates per-address IPv4 pricing.
 - Budget alarm raised to $45/mo so it flags compute drift above the floor
   instead of firing permanently. Reducing the floor itself (the ALB and
   its IPv4 addresses are ~$24 of it) is roadmap (§11), not v1.
+**Decided (2026-12-24 — auto-wake on direct visit, opt-in; #32, #35):**
+the 2026-07 attempt deadlocked because it pointed a stopped app's rule only
+at the scaler, and ALB never health-checks a target group no rule names.
+- The sleeping rule is now a weighted forward: scaler at weight 1, the app's
+  own group at weight 0. A live run confirmed the weight-0 group is
+  health-checked (healthy 36 s after start), so the scaler can tell when the
+  app is ready and route its host back.
+- A page visit to the sleeping app's own address starts it and gets a 503
+  page that reloads until the app answers. Any other request gets a plain
+  503 and starts nothing. The HTTP path stays start-only.
+- Opt-in through var.auto_wake_services (default []). No other service's rule
+  is ever written. A rule's ARN doesn't name its app, so the module tags each
+  rule with its service (v0.13.0) and the ModifyRule grant requires a listed
+  service's tag; checks/scaler_model.py (opt-in-only) holds the same line in
+  the code. A service must be deployed on v0.13.0 before it is listed.
+- `make start` leaves the waking page up until the first request after the app
+  is healthy. Routing sooner would show visitors ALB's bare 503.
+- A deploy re-applies the module's own rule, which is also the awake state.
 **Decided (2026-11-01 — drop fck-nat, from a second cost review):**
 October's bill was $37 with under $1 of it compute: idle sleep works, and
 what is left is the floor. fck-nat plus its EBS volume and public IPv4 was

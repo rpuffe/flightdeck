@@ -9,30 +9,40 @@ health checks, Spot interruption, a visitor's browser) moves one step at a
 time between invocations.
 
 The fake AWS implements the semantics the scaler depends on:
-- ALB health-checks a target group only while some listener rule forwards to
-  it. A detached group reports every target "unused", and reattaching starts
-  the checks over.
+- ALB health-checks a target group only while some listener rule names it, at
+  any weight, 0 included. A detached group reports every target "unused", and
+  reattaching starts the checks over.
 - ECS launches tasks up to desiredCount, stops tasks above it, and a task
-  becomes a registered target only once it is running.
-- A request to an app host goes wherever its listener rule points: the app
-  target group (served if a target is healthy, else the ALB's 503) or the
-  scaler Lambda.
+  becomes a registered target only once it is running. A task ECS is stopping
+  no longer counts as running, but its target stays "healthy" until ECS
+  deregisters it.
+- A request to an app host goes to the target group its listener rule gives
+  weight to: the app's (served if a target is healthy, else the ALB's 503) or
+  the scaler Lambda's.
+
+Every property is checked twice: once with the visited app opted in to
+auto-wake (AUTO_WAKE_SERVICES) and its neighbour not, once the other way.
 
 Properties (see .claude/skills/scaler-model/SKILL.md):
-  wake-liveness             a visitor who opens wake.<domain>/?svc=app reaches
+  wake-liveness             a visitor who opens wake.<domain>/?svc=app, or an
+                            opted-in app's own address while it sleeps, reaches
                             the app itself, from every state it can be in,
                             using only its own page loads and AWS progress
                             (no stop, Spot interruption, or deploy since it
                             started), within MAX_WAKE_STEPS steps
   wake-endpoint-start-only  no HTTP request through the ALB lowers any
                             desiredCount or points a listener rule at the
-                            scaler
+                            scaler, and on an app's own host only a page visit
+                            raises one
+  opt-in-only               no invocation modifies the listener rule of a
+                            service that is not opted in, or of the wake host
   action-status-honest      an action invocation that returns status "ok"
                             left every service it names at the requested count
   actions-effective         every action the model drives (including each
                             scaler.tf schedule) changes desiredCount the way
                             its name says somewhere in the explored space, so
-                            the other properties cannot pass vacuously
+                            the other properties cannot pass vacuously; with
+                            opted-in services, rules also move both ways
 
 Python stdlib only; run with `make verify-model`.
 """
@@ -91,6 +101,7 @@ class Task(NamedTuple):
     running: bool  # registered as a target once running
     passed_checks: bool  # ALB health checks passed while the group was attached
     old: bool  # created more than IDLE_SLEEP_MINUTES ago
+    stopping: bool = False  # ECS is stopping it; its target is not deregistered yet
 
 
 class Service(NamedTuple):
@@ -107,18 +118,29 @@ class Visitor(NamedTuple):
 
 class State(NamedTuple):
     services: tuple
-    rules: tuple  # sorted (host, target group name) pairs on the HTTPS listener
+    rules: tuple  # sorted (host, forward) pairs on the HTTPS listener
     visitor: Visitor
 
 
 IDLE = Visitor("idle")
 
 
+def forward_to(group, *weightless):
+    """A rule's action: every target group it names, with its weight."""
+    return tuple(sorted([(group, 1), *((g, 0) for g in weightless)]))
+
+
+def routed_group(forward):
+    """The one target group a rule sends requests to."""
+    (group,) = [g for g, weight in forward if weight > 0]
+    return group
+
+
 def initial_state(names):
     """What terraform apply leaves: one healthy task per service, each app
     host forwarding to its own target group, wake host to the scaler."""
     healthy = (Task(True, True, False),)
-    rules = {WAKE_HOST: SCALER_TG, **{app_host(n): tg_name(n) for n in names}}
+    rules = {WAKE_HOST: forward_to(SCALER_TG), **{app_host(n): forward_to(tg_name(n)) for n in names}}
     return State(
         tuple(Service(n, 1, healthy) for n in names),
         tuple(sorted(rules.items())),
@@ -136,6 +158,7 @@ class World:
         self.desired = {s.name: s.desired for s in state.services}
         self.tasks = {s.name: list(s.tasks) for s in state.services}
         self.rules = dict(state.rules)
+        self.modified = set()  # hosts whose rule an invocation wrote
 
     def freeze(self, visitor):
         services = tuple(
@@ -144,16 +167,18 @@ class World:
         return State(services, tuple(sorted(self.rules.items())), visitor)
 
     def attached(self, group):
-        return group in self.rules.values()
+        return any(group == g for forward in self.rules.values() for g, _ in forward)
 
-    def forward(self, host, group):
-        self.rules[host] = group
+    def set_rule(self, host, forward):
+        self.rules[host] = forward
         for svc, tasks in self.tasks.items():
             if not self.attached(tg_name(svc)):
                 self.tasks[svc] = [t._replace(passed_checks=False) for t in tasks]
 
     def healthy(self, svc):
-        return self.attached(tg_name(svc)) and any(t.running and t.passed_checks for t in self.tasks[svc])
+        return self.attached(tg_name(svc)) and any(
+            t.running and t.passed_checks and not t.stopping for t in self.tasks[svc]
+        )
 
 
 class AwsError(Exception):
@@ -178,7 +203,7 @@ class FakeEcs:
         for arn in services:
             name = arn.rsplit("/", 1)[-1]
             if name in WORLD.desired:
-                running = sum(t.running for t in WORLD.tasks[name])
+                running = sum(t.running and not t.stopping for t in WORLD.tasks[name])
                 out.append({"serviceName": name, "desiredCount": WORLD.desired[name], "runningCount": running})
         return {"services": out}
 
@@ -188,7 +213,8 @@ class FakeEcs:
         WORLD.desired[service] = desiredCount
 
     def list_tasks(self, cluster, serviceName):
-        return {"taskArns": [f"task/{serviceName}/{i}" for i in range(len(WORLD.tasks.get(serviceName, [])))]}
+        tasks = WORLD.tasks.get(serviceName, [])
+        return {"taskArns": [f"task/{serviceName}/{i}" for i, t in enumerate(tasks) if not t.stopping]}
 
     def describe_tasks(self, cluster, tasks):
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -202,6 +228,17 @@ class FakeEcs:
 
 
 class FakeElb:
+    class _Paginator:
+        def __init__(self, elb):
+            self.elb = elb
+
+        def paginate(self, ListenerArn):
+            return [self.elb.describe_rules(ListenerArn)]
+
+    def get_paginator(self, op):
+        assert op == "describe_rules", op
+        return self._Paginator(self)
+
     def _groups(self):
         return {SCALER_TG, *(tg_name(n) for n in WORLD.desired)}
 
@@ -212,16 +249,24 @@ class FakeElb:
                 {
                     "RuleArn": f"rule/{host}",
                     "Conditions": [{"Field": "host-header", "HostHeaderConfig": {"Values": [host]}}],
-                    "Actions": [{"Type": "forward", "TargetGroupArn": tg_arn(group)}],
+                    "Actions": [self._describe(forward)],
                 }
-                for host, group in sorted(WORLD.rules.items())
+                for host, forward in sorted(WORLD.rules.items())
             ]
         }
+
+    def _describe(self, forward):
+        groups = [{"TargetGroupArn": tg_arn(g), "Weight": weight} for g, weight in forward]
+        # AWS leaves the short form out when a rule names several groups.
+        short = {"TargetGroupArn": groups[0]["TargetGroupArn"]} if len(groups) == 1 else {}
+        return {"Type": "forward", **short, "ForwardConfig": {"TargetGroups": groups}}
 
     def modify_rule(self, RuleArn, Actions):
         host = RuleArn.removeprefix("rule/")
         (action,) = Actions
-        WORLD.forward(host, action["TargetGroupArn"].split("/")[-2])
+        groups = action.get("ForwardConfig", {}).get("TargetGroups") or [{"TargetGroupArn": action["TargetGroupArn"], "Weight": 1}]
+        WORLD.modified.add(host)
+        WORLD.set_rule(host, tuple(sorted((g["TargetGroupArn"].split("/")[-2], g["Weight"]) for g in groups)))
 
     def describe_target_groups(self, Names):
         unknown = [n for n in Names if n not in self._groups()]
@@ -258,12 +303,13 @@ class FakeCloudWatch:
         return {"MetricDataResults": [{"Id": q["Id"], "Values": [0.0]} for q in MetricDataQueries]}
 
 
-def load_scaler():
+def load_scaler(auto_wake):
     os.environ.update(
         CLUSTER=CLUSTER,
         APP_DOMAIN=DOMAIN,
         IDLE_SLEEP_MINUTES="30",
-        LISTENER_ARN=LISTENER_ARN,  # read by the 943876b-era rule-flip code
+        AUTO_WAKE_SERVICES=",".join(auto_wake),
+        LISTENER_ARN=LISTENER_ARN,
         SCALER_TG_ARN=tg_arn(SCALER_TG),
     )
     clients = {"ecs": FakeEcs(), "elbv2": FakeElb(), "cloudwatch": FakeCloudWatch()}
@@ -307,11 +353,13 @@ DISTURBING_KINDS = {"stop", "deploy"}  # plus Spot interruption, kind "stop"
 
 
 class Model:
-    def __init__(self, names):
+    def __init__(self, names, auto_wake):
         self.names = names
-        self.scaler = load_scaler()
+        self.auto_wake = auto_wake
+        self.scaler = load_scaler(auto_wake)
         self.schedules = scheduled_actions()
         self.effects = {}  # action -> {"lowered", "raised"} seen on some edge
+        self.rule_moves = set()  # "to-scaler" / "to-app" seen on some edge
 
     def invoke(self, state, event):
         global WORLD
@@ -319,16 +367,23 @@ class Model:
         with contextlib.redirect_stdout(io.StringIO()):
             response = self.scaler.lambda_handler(event, None)
         world, WORLD = WORLD, None
+        for host in world.modified:
+            self.rule_moves.add("to-scaler" if routed_group(world.rules[host]) == SCALER_TG else "to-app")
         return world, response
 
-    def http(self, state, url):
+    def opt_in_violation(self, world, cause):
+        outsiders = sorted(world.modified - {app_host(n) for n in self.auto_wake})
+        return f"opt-in-only: {cause} modified the listener rule of {outsiders}" if outsiders else None
+
+    def http(self, state, url, method="GET", accept="text/html"):
         """One request through the ALB. Returns (world after, outcome) where
         outcome is ("app",), ("status", code), or ("page", code, refresh_url)."""
         parts = urlsplit(url)
         host = parts.hostname
-        group = dict(state.rules).get(host)
-        if group is None:
+        forward = dict(state.rules).get(host)
+        if forward is None:
             return World(state), ("status", 404)  # listener default action
+        group = routed_group(forward)
         if group != SCALER_TG:
             world = World(state)
             svc = group.removeprefix("flightdeck-")
@@ -336,29 +391,33 @@ class Model:
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
         event = {
             "requestContext": {"elb": {"targetGroupArn": tg_arn(SCALER_TG)}},
-            "httpMethod": "GET",
+            "httpMethod": method,
             "path": parts.path or "/",
-            "headers": {"host": host},
+            "headers": {"host": host, "accept": accept},
             "queryStringParameters": query,
         }
         world, response = self.invoke(state, event)
-        match = re.search(r'http-equiv="refresh" content="\d+;url=([^"]*)"', response.get("body", ""))
-        refresh = urljoin(url, html.unescape(match.group(1))) if match else None
+        # A refresh without a URL reloads the page's own address.
+        match = re.search(r'http-equiv="refresh" content="\d+(?:;url=([^"]*))?"', response.get("body", ""))
+        refresh = urljoin(url, html.unescape(match.group(1) or "")) if match else None
         # ALB answers 502 when the Lambda's reply is not an HTTP response.
         return world, ("page", response.get("statusCode", 502), refresh)
 
-    def checked_http(self, state, url):
-        """self.http plus the wake-endpoint-start-only check on its effect."""
-        world, outcome = self.http(state, url)
+    def checked_http(self, state, url, method="GET", accept="text/html"):
+        """self.http plus the safety checks on its effect."""
+        world, outcome = self.http(state, url, method, accept)
         before = {s.name: s.desired for s in state.services}
         lowered = [n for n, d in world.desired.items() if d < before[n]]
-        to_scaler = [h for h, g in world.rules.items() if g == SCALER_TG and dict(state.rules)[h] != SCALER_TG]
-        violation = None
+        raised = [n for n, d in world.desired.items() if d > before[n]]
+        to_scaler = [h for h, f in world.rules.items() if routed_group(f) == SCALER_TG and routed_group(dict(state.rules)[h]) != SCALER_TG]
+        violation = self.opt_in_violation(world, f"HTTP request {url}")
         if lowered or to_scaler:
             violation = (
                 "wake-endpoint-start-only: HTTP request "
                 f"{url} lowered desiredCount of {lowered} / pointed {to_scaler} at the scaler"
             )
+        elif raised and urlsplit(url).hostname != WAKE_HOST and (method != "GET" or "text/html" not in accept):
+            violation = f"wake-endpoint-start-only: {method} {url} with Accept {accept} is not a page visit but started {raised}"
         return world, outcome, violation
 
     def successors(self, state):
@@ -371,8 +430,18 @@ class Model:
     def visitor_steps(self, state):
         v = state.visitor
         if v.phase == "idle":
-            url = f"https://{WAKE_HOST}/?svc={self.names[0]}"
-            yield Edge(f"visitor opens {url}", "arrive", state._replace(visitor=Visitor("at", url)), None)
+            app = self.names[0]
+            urls = [f"https://{WAKE_HOST}/?svc={app}"]
+            # Opening the app's own address is promised to work unless a deploy
+            # or a Spot interruption has the app down right now with its rule
+            # on itself: that is ALB's 503, opted in or not. An app with
+            # desiredCount 0 gets no such excuse.
+            world = World(state)
+            down = routed_group(world.rules[app_host(app)]) != SCALER_TG and not world.healthy(app)
+            if app in self.auto_wake and not (down and world.desired[app] > 0):
+                urls.append(f"https://{app_host(app)}/")
+            for url in urls:
+                yield Edge(f"visitor opens {url}", "arrive", state._replace(visitor=Visitor("at", url)), None)
             return
         if v.phase in ("served", "stranded"):
             yield Edge("visitor leaves", "leave", state._replace(visitor=IDLE), None)
@@ -388,7 +457,7 @@ class Model:
 
     def probe_steps(self, state):
         """Anyone on the internet: every query shape the wake host parses,
-        plus a direct visit to each app host."""
+        plus each app host as a page visit, a non-page GET, and a POST."""
         urls = [
             f"https://{WAKE_HOST}/",
             f"https://{WAKE_HOST}/?svc=all",
@@ -400,6 +469,11 @@ class Model:
         for url in urls:
             world, _, violation = self.checked_http(state, url)
             yield Edge(f"someone requests {url}", "probe", world.freeze(state.visitor), violation)
+        for n in self.names:
+            url = f"https://{app_host(n)}/"
+            for method, accept in (("GET", "*/*"), ("POST", "text/html")):
+                world, _, violation = self.checked_http(state, url, method, accept)
+                yield Edge(f"someone sends {method} {url} with Accept {accept}", "probe", world.freeze(state.visitor), violation)
 
     def action_steps(self, state):
         invocations = [("scheduler", {"action": a, "services": list(self.names)} if a == "start" else {"action": a}) for a in self.schedules]
@@ -416,7 +490,7 @@ class Model:
             for svc in state.services:
                 if world.desired[svc.name] != svc.desired:
                     seen.add("lowered" if world.desired[svc.name] < svc.desired else "raised")
-            violation = None
+            violation = self.opt_in_violation(world, f"{who} {event}")
             if action in ("stop", "start", "stop-all", "start-all") and response.get("status") == "ok":
                 target = 0 if action.startswith("stop") else 1
                 named = event.get("services") or sorted(world.desired)
@@ -429,7 +503,7 @@ class Model:
         for n in self.names:
             world = World(state)
             world.desired[n] = 1
-            world.forward(app_host(n), tg_name(n))
+            world.set_rule(app_host(n), forward_to(tg_name(n)))
             yield Edge(f"terraform apply of {n} (desired_count=1, listener rule -> {tg_name(n)})", "deploy", self.after(state, world, "deploy"), None)
 
     def ecs_steps(self, state):
@@ -442,19 +516,29 @@ class Model:
                 world.tasks[n] = new_tasks
                 return Edge(f"{n}: {label}", kind, self.after(state, world, kind), None)
 
-            if len(tasks) < svc.desired:
+            if sum(not t.stopping for t in tasks) < svc.desired:
                 yield edge("ECS launches a task", "aws", tasks + [Task(False, False, False)])
-            attached = tg_name(n) in dict(state.rules).values()
+            attached = World(state).attached(tg_name(n))
             for i, t in enumerate(tasks):
                 rest = tasks[:i] + tasks[i + 1 :]
+                if t.stopping:
+                    yield edge("ECS deregisters the stopping task's target", "aws", rest)
+                    continue
                 if not t.running:
                     yield edge("task reaches RUNNING and registers with its target group", "aws", rest + [t._replace(running=True)])
                 if t.running and attached and not t.passed_checks:
                     yield edge("ALB health checks pass", "aws", rest + [t._replace(passed_checks=True)])
                 if t.running and not t.old:
                     yield edge("task outlives the idle window", "aws", rest + [t._replace(old=True)])
-                if len(tasks) > svc.desired:
-                    yield edge("ECS stops a task above desiredCount", "aws", rest)
+                if sum(not o.stopping for o in tasks) > svc.desired:
+                    # The wake page of a service that is not opted in trusts
+                    # target health alone, so it can redirect to an app that is
+                    # stopping. That gap predates auto-wake and is left out here.
+                    # One lingering target at a time keeps the space finite: it
+                    # goes ~9 s after the stop, a new task needs ~28 s to register.
+                    lingers = n in self.auto_wake and t.running and t.passed_checks and not any(o.stopping for o in tasks)
+                    after_stop = rest + [t._replace(stopping=True)] if lingers else rest
+                    yield edge("ECS stops a task above desiredCount", "aws", after_stop)
                 if t.running:
                     yield edge("Spot interruption kills a task", "stop", rest)
 
@@ -501,10 +585,10 @@ def render(state):
     rules = dict(state.rules)
     parts = []
     for s in state.services:
-        group = rules.get(app_host(s.name))
-        attached = tg_name(s.name) in rules.values()
+        group = routed_group(rules[app_host(s.name)])
+        attached = World(state).attached(tg_name(s.name))
         tasks = ",".join(
-            ("healthy" if t.passed_checks and attached else "running" if t.running else "pending") + ("/old" if t.old else "")
+            ("healthy" if t.passed_checks and attached else "running" if t.running else "pending") + ("/old" if t.old else "") + ("/stopping" if t.stopping else "")
             for t in s.tasks
         ) or "none"
         route = "app target group" if group == tg_name(s.name) else "scaler Lambda"
@@ -613,10 +697,12 @@ def check_actions_effective(model):
         want = "lowered" if action in STOP_ACTIONS else "raised"
         if want not in seen:
             missing.append(f"{action} never {want} any desiredCount")
+    if model.auto_wake:
+        missing += [f"no rule ever moved {move}" for move in ("to-scaler", "to-app") if move not in model.rule_moves]
     return "actions-effective: " + "; ".join(missing) if missing else None
 
 
-PROPERTIES = ("wake-liveness", "wake-endpoint-start-only", "action-status-honest", "actions-effective")
+PROPERTIES = ("wake-liveness", "wake-endpoint-start-only", "opt-in-only", "action-status-honest", "actions-effective")
 
 
 def main():
@@ -627,9 +713,17 @@ def main():
     props = args.property or list(PROPERTIES)
     names = ("app", "web", "api", "docs")[: args.services]
 
-    model = Model(names)
+    results = [check(names, auto_wake, props) for auto_wake in (names[:1], names[1:])]
+    return 0 if all(results) else 1
+
+
+def check(names, auto_wake, props):
+    model = Model(names, auto_wake)
     _, parent, edges = explore(model)
-    print(f"scaler model: {len(parent)} states, {sum(map(len, edges.values()))} transitions, services={list(names)}, schedules={model.schedules}")
+    print(
+        f"scaler model: {len(parent)} states, {sum(map(len, edges.values()))} transitions, "
+        f"services={list(names)}, auto-wake={list(auto_wake)}, schedules={model.schedules}"
+    )
     failed = False
     for prop in props:
         if prop == "wake-liveness":
@@ -644,7 +738,7 @@ def main():
             print(f"FAIL {prop}\n{problem}\n")
         else:
             print(f"ok   {prop}{' (' + detail + ')' if detail else ''}")
-    return 1 if failed else 0
+    return not failed
 
 
 if __name__ == "__main__":

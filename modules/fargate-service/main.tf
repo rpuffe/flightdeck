@@ -236,6 +236,12 @@ resource "aws_lb_listener_rule" "app" {
       values = ["${local.svc_name}.${var.child_zone_name}"]
     }
   }
+
+  # A rule's ARN doesn't say whose it is. This tag does, so bootstrap can let
+  # the scaler change only the rules of services that opted in to auto-wake.
+  tags = {
+    flightdeck-service = local.svc_name
+  }
 }
 
 # ---------------------------------------------------------------------------

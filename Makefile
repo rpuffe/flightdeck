@@ -37,8 +37,9 @@ APP_DOMAIN := fd.robertpuffe.com
 # stop/start/stop-all/start-all go through the flightdeck-scaler Lambda
 # (aws lambda invoke) rather than calling `aws ecs update-service` directly,
 # so manual ops use the same desired-count path as the nightly scheduler.
-# A stopped app is restarted explicitly from the wake page;
-# direct visits remain on the app target group and return 503 while stopped.
+# A stopped app is restarted from the wake page. A service listed in the
+# bootstrap variable auto_wake_services also wakes when its own address is
+# opened; any other returns the ALB's 503 there while stopped.
 # `make ps` stays read-only direct. The scaler Lambda's resource policy grants
 # the bootstrap caller permission to invoke this one function.
 
