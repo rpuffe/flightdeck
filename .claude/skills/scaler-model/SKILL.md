@@ -157,6 +157,6 @@ fail the named property:
   not opted in, whose wake page trusts target health alone.
 - Bounds: 2 services, at most one task each, one visitor, desiredCount 0 or 1.
 
-Last confirmed to describe the code at commit `9f32db6`. Move this forward
+Last confirmed to describe the code at commit `b8c053e`. Move this forward
 only after `make verify-model` passes and the scratch breaks above still
 fail at the new commit.
